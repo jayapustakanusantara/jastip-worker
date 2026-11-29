@@ -1835,38 +1835,16 @@ function validateOrderJob(job) {
   Angka ISBN 10/13 digit sengaja ditolak sebagai harga.
 */
 function extractLikelyPrice(text) {
-  const lines = String(text || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  for (const line of lines) {
-    if (/\bFREE\b/i.test(line)) {
-      return "FREE";
-    }
-
-    // Format dengan Rp / rb / ribu / k
-    const tagged = line.match(/(?:\bRp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{2,6})\s*(rb|ribu|k)?\b/i);
-    if (tagged) {
-      const digits = String(tagged[1] || "").replace(/\D/g, "");
-      const suffix = String(tagged[2] || "").toLowerCase();
-      const hasRp = /\bRp\.?/i.test(line);
-
-      // Jangan pernah menganggap ISBN sebagai harga.
-      if (digits.length === 10 || digits.length === 13) {
-        continue;
-      }
-
-      // Tanpa Rp/suffix, terima angka nominal wajar 4-7 digit atau angka bertitik/koma ribuan.
-      if (hasRp || suffix || /[.,]/.test(tagged[1]) || (digits.length >= 4 && digits.length <= 7)) {
-        return tagged[0].trim();
-      }
-    }
+  const lines = String(text || "").split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.replace(/@\+?\d[\d.-]*(?::\d+)?(?:@(?:lid|s\.whatsapp\.net))?/gi, "").replace(/[*_~`]/g, "").trim();
+    if (/^(?:https?:\/\/|www\.|stok\b|stock\b|qty\b|isbn\b)/i.test(line)) continue;
+    if (/(?:^|\s)FREE\s*$/i.test(line)) return "FREE";
+    const match = line.match(/(?:^|\s)(?:Rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,9}|\d{1,3}(?:[.,]\d+)?\s*(?:rb|ribu|k))\s*(?:(?:net{1,2}|hc|sc|pb|hb|hard\s*cover|paperback)\s*)*$/i);
+    if (match && Number(match[1].replace(/\D/g, "")) > 0) return match[1];
   }
-
   return "";
 }
-
 
 /*
   Ambil kandidat judul dari quoted caption/text.
