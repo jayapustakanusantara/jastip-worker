@@ -1837,7 +1837,7 @@ function validateOrderJob(job) {
 function extractLikelyPrice(text) {
   const lines = String(text || "").split(/\r?\n/);
   for (const raw of lines) {
-    const line = raw.replace(/@\+?\d[\d.-]*(?::\d+)?(?:@(?:lid|s\.whatsapp\.net))?/gi, "").replace(/[*_~`]/g, "").trim();
+    const line = raw.replace(/@\+?\d[\d.-]*(?::\d+)?(?:@(?:lid|s\.whatsapp\.net))?/gi, "").replace(/[*_~`]/g, "").trim().replace(/\s+(?:ISBN(?:-13)?\s*[:\-]?\s*)?(?:97[89]\d{10})\s*$/i, "").trim();
     if (/^(?:https?:\/\/|www\.|stok\b|stock\b|qty\b|isbn\b)/i.test(line)) continue;
     if (/(?:^|\s)FREE\s*$/i.test(line)) return "FREE";
     const match = line.match(/(?:^|\s)(?:Rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,9}|\d{1,3}(?:[.,]\d+)?\s*(?:rb|ribu|k))\s*(?:(?:net{1,2}|hc|sc|pb|hb|hard\s*cover|paperback)\s*)*$/i);
