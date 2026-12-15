@@ -2388,14 +2388,24 @@ function parsePrivateRecapCommand_(text) {
 
   const commands = {
     "rekap bbw": {
-      recapType: "BBW",
+      recapType: "BBW_KL",
       sourceSheet: "ORDER BBW",
-      eventLabel: "BBW"
+      eventLabel: "BBW KL"
     },
     "rekap bbw sekarang": {
-      recapType: "BBW",
+      recapType: "BBW_KL",
       sourceSheet: "ORDER BBW",
-      eventLabel: "BBW"
+      eventLabel: "BBW KL"
+    },
+    "rekap bbw kl": {
+      recapType: "BBW_KL",
+      sourceSheet: "ORDER BBW",
+      eventLabel: "BBW KL"
+    },
+    "rekap bbw bandung": {
+      recapType: "BBW",
+      sourceSheet: "ORDER BBW BANDUNG",
+      eventLabel: "BBW Bandung"
     },
     "rekap bbw jogja": {
       recapType: "BBW_JOGJA",
@@ -3146,7 +3156,7 @@ async function start() {
     "0.0.0.0",
     () => {
       console.log(
-        `Jastip Worker running on port ${PORT}`
+        `Jastip Worker running on port ${PORT} | REKAP_BBW_BANDUNG_KL_V1`
       );
     }
   );
