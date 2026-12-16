@@ -1111,7 +1111,9 @@ async function sheetRetryDispatcher_() {
 }
 
 async function sendContactMappingsToAppsScript_(mappings) {
-  if (!APPS_SCRIPT_URL || !WORKER_SECRET) throw new Error("contact_map_bridge_not_configured");
+  if (!APPS_SCRIPT_URL || !WORKER_SECRET || !WORKER_SECRET.trim()) {
+    throw permanentAppsScriptError_("contact_map_bridge_not_configured");
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
@@ -1126,9 +1128,7 @@ async function sendContactMappingsToAppsScript_(mappings) {
       signal: controller.signal
     });
     const body = String(await response.text() || "").trim();
-    if (!response.ok || !/^CONTACT_MAP_ACCEPTED/.test(body)) {
-      throw new Error("contact_map_http_" + response.status + ":" + body.slice(0, 300));
-    }
+    validateAppsScriptAcknowledgment_(response, body, "contact");
     return body;
   } finally {
     clearTimeout(timeout);
@@ -1157,11 +1157,12 @@ async function contactMapWorker() {
     } catch (err) {
       console.error("CONTACT MAP WORKER ERROR:", err.message);
       if (raws.length) {
-        // Requeue the exact durable payload. Dedup is intentionally left in
-        // place because this job already exists in a durable queue.
+        // Preserve the exact durable payload. Authentication/config failures
+        // are quarantined once instead of hammering Apps Script forever.
+        const destination = err.retryable === false ? CONTACT_MAP_DEAD_QUEUE : CONTACT_MAP_QUEUE;
         for (const raw of raws) {
-          await redis.lRem(CONTACT_MAP_PROCESSING_QUEUE, 1, raw).catch(() => {});
-          await redis.rPush(CONTACT_MAP_QUEUE, raw).catch(() => {});
+          await redis.multi().rPush(destination, raw)
+            .lRem(CONTACT_MAP_PROCESSING_QUEUE, 1, raw).exec();
         }
       }
       await sleep(1500);
@@ -1326,18 +1327,10 @@ async function worker(blockingRedis = orderBlockingRedis) {
           continue;
         }
 
-        // Only new accepted orders get an initial reaction; retries remain silent.
-        // ORDER langsung ✅, sementara BBW/LIVE tetap 🛒 sampai pembagian dilakukan.
-        if (!isCancellation && result === "QUEUED") {
-          try {
-            const queueResult = await enqueueInitialReaction_(job);
-            console.log("INITIAL REACTION QUEUED:", job.messageId, "|", queueResult);
-          } catch (reactionError) {
-            // Order sudah tersimpan. Gagal membuat job reaction tidak boleh
-            // memasukkan ulang order ke Apps Script atau menghambat FIX lain.
-            console.error("INITIAL REACTION QUEUE ERROR:", job.messageId, "|", reactionError.message);
-          }
-        }
+        // ACCEPTED / QUEUED only acknowledge the Sheet queue, never ORDER.
+        // Initial success reactions are queued exclusively by the authenticated
+        // /internal/order-recorded-reaction callback after Apps Script verifies
+        // all Qty rows. Duplicates must not replay that reaction here.
 
       } catch (bridgeError) {
         console.error(
@@ -1356,6 +1349,13 @@ async function worker(blockingRedis = orderBlockingRedis) {
         if (await isDeletedOrder(job)) {
           await redis.lRem(PROCESSING_QUEUE, 1, rawJob);
           console.log("DELETED ORDER BRIDGE RETRY SKIPPED:", job.messageId);
+          continue;
+        }
+        if (bridgeError.retryable === false) {
+          // Keep the job for operator recovery; an auth/config failure is not
+          // an invalid customer order and must not send a misleading ❌.
+          await quarantineSheetJob_(rawJob, job, bridgeError);
+          console.error("SHEET PERMANENT REJECTION:", job.messageId, "|", bridgeError.message);
           continue;
         }
         if (isInvalidProductBridgeError(bridgeError)) {
@@ -1917,13 +1917,62 @@ function isInvalidProductBridgeError(err) {
 /*
   Kirim job valid ke Apps Script
 */
+function permanentAppsScriptError_(message) {
+  const error = new Error(message);
+  error.retryable = false;
+  return error;
+}
+
+function validateAppsScriptAcknowledgment_(response, body, operation) {
+  // Apps Script ContentService can return HTTP 200 even when the handler fails.
+  // Authentication failures are operational errors, not bad customer products.
+  if (response.status === 401 || response.status === 403 ||
+      /^(?:WORKER SECRET NOT SET|WORKER UNAUTHORIZED|CONTACT_MAP_UNAUTHORIZED)$/.test(body)) {
+    throw permanentAppsScriptError_("Apps Script authentication rejected");
+  }
+  if (!response.ok) {
+    throw new Error(`Apps Script HTTP ${response.status}`);
+  }
+  const accepted = operation === "delete"
+    ? ["CANCELLED", "ALREADY CANCELLED", "PROTECTED"]
+    : ["ACCEPTED", "QUEUED", "ALREADY QUEUED"];
+  const valid = operation === "contact"
+    ? /^CONTACT_MAP_ACCEPTED (?:0|[1-9]\d*)$/.test(body)
+    : accepted.includes(body);
+  if (!valid) {
+    // Do not log arbitrary response bodies (they may contain sensitive data).
+    // Retain only known validation errors for the existing invalid-order path.
+    const invalid = ["WORKER NO QUOTED PRODUCT", "WORKER NO PRICE", "WORKER INVALID ORDER"];
+    const reason = invalid.includes(body) ? body : "unrecognized acknowledgment";
+    throw new Error("Apps Script rejected job: " + reason);
+  }
+}
+
+async function quarantineSheetJob_(rawJob, job, error) {
+  // Move atomically: a Redis error must leave the job in processing for recovery.
+  return redis.eval(`
+    if redis.call('LPOS', KEYS[1], ARGV[1]) then
+      redis.call('LPUSH', KEYS[2], ARGV[2])
+      redis.call('LREM', KEYS[1], 1, ARGV[1])
+      return 1
+    end
+    return 0
+  `, {
+    keys: [PROCESSING_QUEUE, DEAD_QUEUE],
+    arguments: [rawJob, JSON.stringify({
+      ...job, lastBridgeError: error.message, bridgeFailure: "permanent_rejection",
+      lastBridgeRetryAt: new Date().toISOString()
+    })]
+  });
+}
+
 async function sendJobToAppsScript(job) {
   if (!APPS_SCRIPT_URL) {
-    throw new Error("APPS_SCRIPT_URL is missing");
+    throw permanentAppsScriptError_("APPS_SCRIPT_URL is missing");
   }
 
-  if (!WORKER_SECRET) {
-    throw new Error("WORKER_SECRET is missing");
+  if (!WORKER_SECRET || !WORKER_SECRET.trim()) {
+    throw permanentAppsScriptError_("WORKER_SECRET is missing");
   }
 
   const isCancellation =
@@ -2006,26 +2055,7 @@ async function sendJobToAppsScript(job) {
     const bodyText =
       (await response.text()).trim();
 
-    if (!response.ok) {
-      throw new Error(
-        `Apps Script HTTP ${response.status}: ${bodyText}`
-      );
-    }
-
-    const accepted = new Set([
-      "ACCEPTED",
-      "QUEUED",
-      "ALREADY QUEUED",
-      "CANCELLED",
-      "ALREADY CANCELLED",
-      "PROTECTED"
-    ]);
-
-    if (!accepted.has(bodyText)) {
-      throw new Error(
-        `Apps Script rejected job: ${bodyText || "(empty response)"}`
-      );
-    }
+    validateAppsScriptAcknowledgment_(response, bodyText, isCancellation ? "delete" : "order");
 
     return bodyText;
 
